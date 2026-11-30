@@ -1,0 +1,81 @@
+# ==============================================================================
+# ⚡ JARVIS-MASTER-ROUTER — PRODUCTION RENDER BLUEPRINT (Mark 53.2 • 30 Nov 2026)
+# Developed By: AR PATEL STUDIO & ARK PATEL STUDIO (Amit Patel — India)
+#
+# DEPLOYMENT:
+#   Render Dashboard -> New + -> Blueprint -> Select Jarvis-Master-Router repo.
+#   Render will auto-configure runtime, health checks, and prompt for `sync: false`
+#   secrets so zero API keys are ever stored in GitHub.
+# ==============================================================================
+
+services:
+  - type: web
+    name: jarvis-master-router
+    runtime: python
+    branch: main
+    region: singapore
+    # Use `free` for testing; switch to `starter` for always-on 24x7 WebSockets without spin-down
+    plan: free
+    autoDeploy: true
+    healthCheckPath: /health
+
+    # Skip redundant rebuilds when only documentation or config templates change
+    buildFilter:
+      ignoredPaths:
+        - README.md
+        - .gitignore
+        - .env.example
+        - docs/**
+
+    buildCommand: pip install --upgrade pip && pip install -r requirements.txt
+
+    # Single-worker Uvicorn keeps in-memory ConnectionManager & offline queues unified.
+    # Proxy headers + 25s WS keepalive pings prevent Render LB & mobile NAT disconnects.
+    startCommand: >-
+      uvicorn main:app
+      --host 0.0.0.0
+      --port $PORT
+      --workers 1
+      --proxy-headers
+      --forwarded-allow-ips="*"
+      --ws-ping-interval 25
+      --ws-ping-timeout 25
+
+    envVars:
+      # --- 1. Runtime & Concurrency Lock ---
+      - key: PYTHON_VERSION
+        value: "3.12.8"
+      - key: WEB_CONCURRENCY
+        value: "1"
+      - key: ALLOWED_ORIGINS
+        value: "*"
+
+      # --- 2. Render 1 Omni-Core Cloud Mesh ---
+      - key: SAARTHI_CORE_URL
+        value: "https://saarthi-ai-backend.onrender.com"
+
+      # --- 3. Gateway Auth & HMAC-SHA256 Webhook Signing (Prompted Securely in Render) ---
+      - key: SAARTHI_API_KEY
+        sync: false
+      - key: WEBHOOK_SECRET
+        sync: false
+
+      # --- 4. Self-Healing Multi-Provider LLM Pool (Comma-Separated Multi-Key Supported) ---
+      - key: GROQ_API_KEYS
+        sync: false
+      - key: GEMINI_API_KEYS
+        sync: false
+      - key: DEEPSEEK_API_KEY
+        sync: false
+      - key: OPENROUTER_API_KEY
+        sync: false
+      - key: OPENAI_API_KEY
+        sync: false
+
+      # --- 5. n8n Cloud Automation & Direct HuggingFace Image Fallback ---
+      - key: N8N_WEBHOOK_URL
+        sync: false
+      - key: N8N_IMAGE_WEBHOOK_URL
+        sync: false
+      - key: HF_TOKEN
+        sync: false
