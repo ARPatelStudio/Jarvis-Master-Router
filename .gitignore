@@ -1,0 +1,93 @@
+# ==============================================================================
+# 🛡️ JARVIS-MASTER-ROUTER — PRODUCTION .gitignore (Mark 53.2 • 30 Nov 2026)
+# Developed By: AR PATEL STUDIO & ARK PATEL STUDIO (Amit Patel — India)
+# ==============================================================================
+
+# --- Environment Variables & Virtual Environments ---
+.env
+.env.*
+!.env.example
+.venv
+.venv/
+env/
+venv/
+ENV/
+env.bak/
+venv.bak/
+
+# --- Secrets, TLS Certificates & Cloud Credentials (Never Commit!) ---
+*.pem
+*.key
+*.crt
+*.p12
+*.jks
+*.keystore
+firebase-credentials.json
+*credentials*.json
+*service-account*.json
+*secret*.json
+secrets/
+
+# --- Python Bytecode, Caches & Runtime Artifacts ---
+__pycache__/
+*.py[cod]
+*.pyc
+*.pyo
+*.pyd
+*$py.class
+.Python
+
+# --- Packaging, Wheels & Build Outputs ---
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+share/python-wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+MANIFEST
+
+# --- Testing, Linters, Type-Checkers & Coverage ---
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.tox/
+.nox/
+.coverage
+.coverage.*
+htmlcov/
+coverage.xml
+*.cover
+
+# --- Logs, Temporary Files & Local Storage ---
+*.log
+logs/
+tmp/
+temp/
+*.tmp
+*.bak
+*.swp
+*.swo
+*.db
+*.sqlite
+*.sqlite3
+
+# --- IDE, Editor & OS Junk (Windows / macOS / Linux) ---
+.vscode/
+.idea/
+*.iml
+.DS_Store
+._*
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+desktop.ini
