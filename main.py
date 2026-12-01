@@ -12,6 +12,8 @@
 #    + Render 1 / HuggingFace Router fallback) + n8n Inbound Callback (`/api/webhook/n8n`).
 # 4. Race-Safe Multi-Device Registry (Phone <-> PC <-> TV <-> IoT), Offline Command
 #    Queue with auto-flush on reconnect, Constant-Time Auth, & Render `HEAD`/`/health` probes.
+# 5. Security Hardening: Official `x-goog-api-key` Header Auth for Gemini (zero URL
+#    key exposure), muted `httpx`/`httpcore`/`urllib3` INFO logs, & `_redact_secrets()`.
 # ==============================================================================
 
 import os
@@ -42,16 +44,21 @@ except ImportError:
     AsyncGroq = None
 
 # ==============================================================================
-# 🪵 PRODUCTION LOGGER & ENVIRONMENT CONFIG
+# 🪵 PRODUCTION LOGGER & ENVIRONMENT CONFIG (Zero-Leak Hygiene)
 # ==============================================================================
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - [%(levelname)s] [%(name)s] %(message)s")
 logger = logging.getLogger("Jarvis-Master-Router")
+
+# Silence verbose outbound HTTP transport loggers so URLs/query strings never leak into Render logs
+logging.getLogger("httpx").setLevel(logging.WARNING)
+logging.getLogger("httpcore").setLevel(logging.WARNING)
+logging.getLogger("urllib3").setLevel(logging.WARNING)
 
 load_dotenv()
 
 START_TIME = time.time()
 
-# Multi-Env Auth Keys (Matches Render 1 & Render 2 seamlessly)
+# Multi-Env Auth Keys (Matches Render 1, Render 2 & Render 4 seamlessly)
 VALID_AUTH_KEYS: List[str] = [
     k for k in dict.fromkeys((
         (os.getenv("ROUTER_API_KEY") or "").strip(),
@@ -89,6 +96,14 @@ def _sign_hmac(body_bytes: bytes, secret: str) -> str:
     return hmac.new(secret.encode("utf-8"), body_bytes, hashlib.sha256).hexdigest()
 
 
+def _redact_secrets(text: str) -> str:
+    """Masks accidental query keys, Bearer tokens, or provider API keys before logging."""
+    cleaned = re.sub(r"([?&](?:key|api_key|token)=)[^&\s'\"]+", r"\1***", str(text or ""), flags=re.IGNORECASE)
+    cleaned = re.sub(r"(Bearer\s+)[A-Za-z0-9._\-]+", r"\1***", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"\b(AIza[0-9A-Za-z_\-]{16,}|AQ\.[0-9A-Za-z_\-]{16,}|gsk_[0-9A-Za-z_\-]{16,})\b", "***", cleaned)
+    return cleaned
+
+
 def _verify_token_constant_time(candidate: str) -> bool:
     if not AUTH_ENABLED:
         return True
@@ -117,6 +132,7 @@ def _create_async_http_client() -> httpx.AsyncClient:
 # ==============================================================================
 # 🧠⚡ SELF-HEALING ASYNC MULTI-PROVIDER LLM ROUTER (Mark 53.2 — Nov 2026)
 # - Live `/models` auto-discovery (6h TTL + failure auto-heal + `:batch` filter)
+# - Official `x-goog-api-key` Header Auth for Gemini (zero URL key exposure)
 # - Multi-Key Pendulum Cycling (`GROQ_API_KEYS`, `GEMINI_API_KEYS`, etc.)
 # - 402 Billing Session-Skip + 429 RPM Cooldown + 503 5-Min Overload Quarantine
 # ==============================================================================
@@ -175,7 +191,7 @@ class RouterLLMOrchestrator:
             "env_keys": ("GEMINI_API_KEYS", "GEMINI_API_KEY", "GOOGLE_API_KEY"),
             "chat_url": "https://generativelanguage.googleapis.com/v1beta/models",
             "discovery_url": "https://generativelanguage.googleapis.com/v1beta/models",
-            "auth_type": "GEMINI_QUERY",
+            "auth_type": "GEMINI_HEADER",
             "default_models": [
                 "gemini-3.8-flash",
                 "gemini-3.6-flash",
@@ -402,8 +418,8 @@ class RouterLLMOrchestrator:
 
         url = spec["discovery_url"]
         headers: Dict[str, str] = {}
-        if spec["auth_type"] == "GEMINI_QUERY":
-            url = f"{url}?key={key}"
+        if spec["auth_type"] in ("GEMINI_HEADER", "GEMINI_QUERY"):
+            headers["x-goog-api-key"] = key
         elif key:
             headers["Authorization"] = f"Bearer {key}"
 
@@ -413,7 +429,7 @@ class RouterLLMOrchestrator:
                 return 0
             parsed = resp.json()
         except Exception as exc:
-            logger.debug(f"Live model sync warning for {pid}: {exc}")
+            logger.debug(f"Live model sync warning for {pid}: {_redact_secrets(str(exc))}")
             return 0
 
         discovered: List[str] = []
@@ -549,9 +565,13 @@ class RouterLLMOrchestrator:
                                 return txt, pid, model_id
                             break
 
-                        # 2. Google Gemini Async REST Path
+                        # 2. Google Gemini Async REST Path (Official x-goog-api-key Header Auth)
                         if pid == "GEMINI":
-                            url = f"{spec['chat_url']}/{model_id}:generateContent?key={key}"
+                            url = f"{spec['chat_url']}/{model_id}:generateContent"
+                            headers = {
+                                "x-goog-api-key": key,
+                                "Content-Type": "application/json",
+                            }
                             contents = [
                                 {
                                     "role": "model" if m["role"] == "assistant" else "user",
@@ -565,7 +585,7 @@ class RouterLLMOrchestrator:
                             }
                             if system_prompt.strip():
                                 payload["systemInstruction"] = {"parts": [{"text": system_prompt.strip()}]}
-                            resp = await self._ensure_http().post(url, json=payload)
+                            resp = await self._ensure_http().post(url, headers=headers, json=payload)
                             if 200 <= resp.status_code < 300:
                                 parsed = resp.json()
                                 cands = parsed.get("candidates") or []
@@ -615,7 +635,7 @@ class RouterLLMOrchestrator:
                         break
                     except Exception as exc:
                         code = getattr(exc, "status_code", 0) or 0
-                        err_text = str(exc)
+                        err_text = _redact_secrets(str(exc))
                         logger.warning(f"⚠️ [{pid}] Model '{model_id}' failed ({code}): {err_text[:130]}")
                         if self._is_billing_error(code, err_text):
                             self.billing_dead_keys.add(f"{pid}::{key}")
@@ -723,7 +743,7 @@ class ConnectionManager:
                 self.total_messages_routed += 1
                 return True
             except Exception as exc:
-                logger.warning(f"⚠️ Send failed to '{device_id}', removing stale socket: {exc}")
+                logger.warning(f"⚠️ Send failed to '{device_id}', removing stale socket: {_redact_secrets(str(exc))}")
                 self.disconnect(device_id, websocket=websocket)
 
         if queue_if_offline:
@@ -870,9 +890,9 @@ async def dispatch_n8n_event(
             except Exception:
                 pass
             return True, f"HTTP {resp.status_code}", parsed_body
-        return False, f"HTTP {resp.status_code}: {(resp.text or '')[:120]}", None
+        return False, f"HTTP {resp.status_code}: {_redact_secrets(resp.text or '')[:120]}", None
     except Exception as exc:
-        return False, str(exc)[:140], None
+        return False, _redact_secrets(str(exc))[:140], None
 
 
 async def execute_generate_image_pipeline(
@@ -939,7 +959,7 @@ async def execute_generate_image_pipeline(
                     "message": "Boss, image FLUX.1-schnell se generate ho gayi hai!",
                 }
         except Exception as exc:
-            logger.warning(f"⚠️ Direct HF Router image fallback failed: {exc}")
+            logger.warning(f"⚠️ Direct HF Router image fallback failed: {_redact_secrets(str(exc))}")
 
     return {
         "status": "UNCONFIGURED",
@@ -969,13 +989,13 @@ async def _background_llm_sync_loop():
     try:
         await llm_router.sync_all_live(force=True)
     except Exception as exc:
-        logger.warning(f"Initial LLM model sync warning: {exc}")
+        logger.warning(f"Initial LLM model sync warning: {_redact_secrets(str(exc))}")
     while True:
         await asyncio.sleep(llm_router.AUTO_SYNC_TTL_SEC)
         try:
             await llm_router.sync_all_live(force=True)
         except Exception as exc:
-            logger.warning(f"Scheduled LLM model sync warning: {exc}")
+            logger.warning(f"Scheduled LLM model sync warning: {_redact_secrets(str(exc))}")
 
 
 @asynccontextmanager
@@ -1051,7 +1071,7 @@ async def verify_api_key(
 
 @app.exception_handler(Exception)
 async def global_exception_handler(request: Request, exc: Exception):
-    logger.error(f"💀 Unhandled Router Exception: {exc}")
+    logger.error(f"💀 Unhandled Router Exception: {_redact_secrets(str(exc))}")
     return JSONResponse(status_code=500, content={"error": "Master Router internal error boss."})
 
 
@@ -1375,7 +1395,7 @@ async def websocket_endpoint(websocket: WebSocket, device_id: str):
     except WebSocketDisconnect:
         manager.disconnect(clean_device_id, websocket=websocket)
     except Exception as e:
-        logger.error(f"🔴 WebSocket Error ({clean_device_id}): {e}")
+        logger.error(f"🔴 WebSocket Error ({clean_device_id}): {_redact_secrets(str(e))}")
         manager.disconnect(clean_device_id, websocket=websocket)
 
 
