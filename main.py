@@ -12,8 +12,8 @@
 #    + Render 1 / HuggingFace Router fallback) + n8n Inbound Callback (`/api/webhook/n8n`).
 # 4. Race-Safe Multi-Device Registry (Phone <-> PC <-> TV <-> IoT), Offline Command
 #    Queue with auto-flush on reconnect, Constant-Time Auth, & Render `HEAD`/`/health` probes.
-# 5. Security Hardening: Official `x-goog-api-key` Header Auth for Gemini (zero URL
-#    key exposure), muted `httpx`/`httpcore`/`urllib3` INFO logs, & `_redact_secrets()`.
+# 5. Security Patch: Official `x-goog-api-key` Header Auth for Gemini (zero URL key
+#    exposure), silenced `httpx`/`httpcore` INFO logs, & defensive exception redaction.
 # ==============================================================================
 
 import os
@@ -44,21 +44,20 @@ except ImportError:
     AsyncGroq = None
 
 # ==============================================================================
-# 🪵 PRODUCTION LOGGER & ENVIRONMENT CONFIG (Zero-Leak Hygiene)
+# 🪵 PRODUCTION LOGGER & ENVIRONMENT CONFIG
 # ==============================================================================
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - [%(levelname)s] [%(name)s] %(message)s")
 logger = logging.getLogger("Jarvis-Master-Router")
 
-# Silence verbose outbound HTTP transport loggers so URLs/query strings never leak into Render logs
+# Prevent httpx/httpcore from logging verbose outbound HTTP request URLs
 logging.getLogger("httpx").setLevel(logging.WARNING)
 logging.getLogger("httpcore").setLevel(logging.WARNING)
-logging.getLogger("urllib3").setLevel(logging.WARNING)
 
 load_dotenv()
 
 START_TIME = time.time()
 
-# Multi-Env Auth Keys (Matches Render 1, Render 2 & Render 4 seamlessly)
+# Multi-Env Auth Keys (Matches Render 1 & Render 2 seamlessly)
 VALID_AUTH_KEYS: List[str] = [
     k for k in dict.fromkeys((
         (os.getenv("ROUTER_API_KEY") or "").strip(),
@@ -97,10 +96,9 @@ def _sign_hmac(body_bytes: bytes, secret: str) -> str:
 
 
 def _redact_secrets(text: str) -> str:
-    """Masks accidental query keys, Bearer tokens, or provider API keys before logging."""
+    """Masks any accidental query-string keys or Bearer tokens before writing logs."""
     cleaned = re.sub(r"([?&](?:key|api_key|token)=)[^&\s'\"]+", r"\1***", str(text or ""), flags=re.IGNORECASE)
     cleaned = re.sub(r"(Bearer\s+)[A-Za-z0-9._\-]+", r"\1***", cleaned, flags=re.IGNORECASE)
-    cleaned = re.sub(r"\b(AIza[0-9A-Za-z_\-]{16,}|AQ\.[0-9A-Za-z_\-]{16,}|gsk_[0-9A-Za-z_\-]{16,})\b", "***", cleaned)
     return cleaned
 
 
@@ -132,7 +130,6 @@ def _create_async_http_client() -> httpx.AsyncClient:
 # ==============================================================================
 # 🧠⚡ SELF-HEALING ASYNC MULTI-PROVIDER LLM ROUTER (Mark 53.2 — Nov 2026)
 # - Live `/models` auto-discovery (6h TTL + failure auto-heal + `:batch` filter)
-# - Official `x-goog-api-key` Header Auth for Gemini (zero URL key exposure)
 # - Multi-Key Pendulum Cycling (`GROQ_API_KEYS`, `GEMINI_API_KEYS`, etc.)
 # - 402 Billing Session-Skip + 429 RPM Cooldown + 503 5-Min Overload Quarantine
 # ==============================================================================
@@ -565,7 +562,7 @@ class RouterLLMOrchestrator:
                                 return txt, pid, model_id
                             break
 
-                        # 2. Google Gemini Async REST Path (Official x-goog-api-key Header Auth)
+                        # 2. Google Gemini Async REST Path (Official x-goog-api-key Header)
                         if pid == "GEMINI":
                             url = f"{spec['chat_url']}/{model_id}:generateContent"
                             headers = {
@@ -743,7 +740,7 @@ class ConnectionManager:
                 self.total_messages_routed += 1
                 return True
             except Exception as exc:
-                logger.warning(f"⚠️ Send failed to '{device_id}', removing stale socket: {_redact_secrets(str(exc))}")
+                logger.warning(f"⚠️ Send failed to '{device_id}', removing stale socket: {exc}")
                 self.disconnect(device_id, websocket=websocket)
 
         if queue_if_offline:
@@ -890,7 +887,7 @@ async def dispatch_n8n_event(
             except Exception:
                 pass
             return True, f"HTTP {resp.status_code}", parsed_body
-        return False, f"HTTP {resp.status_code}: {_redact_secrets(resp.text or '')[:120]}", None
+        return False, f"HTTP {resp.status_code}: {(resp.text or '')[:120]}", None
     except Exception as exc:
         return False, _redact_secrets(str(exc))[:140], None
 
